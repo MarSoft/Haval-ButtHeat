@@ -8,6 +8,7 @@
  * httpd + streaming esp_ota_write upload handler. The AP is WPA2-protected
  * with a password derived from the factory MAC (stable across boots) so the
  * car-parked attack surface is "someone who read the OLED". */
+#include <stdarg.h>
 
 #include <stdio.h>
 #include <string.h>
@@ -44,14 +45,27 @@ extern const uint8_t ota_page_html_end[] asm("_binary_ota_page_html_end");
 static SSD1306_t ota_display;
 static char ota_psk[16];  // "BH-" + 8 hex
 
+// Format, truncate at 16, space-pad to 16, then render. Padded because the
+// driver draws exactly text_len bytes — a bare string would leak the NUL and
+// stack garbage as glyphs.
+static void ota_line(int page, const char *fmt, ...) {
+    char buf[17];
+    va_list ap;
+    va_start(ap, fmt);
+    int n = vsnprintf(buf, sizeof(buf), fmt, ap);
+    va_end(ap);
+    if(n < 0) n = 0;
+    if(n > 16) n = 16;
+    for(int i = n; i < 16; i++) buf[i] = ' ';
+    ssd1306_display_text(&ota_display, page, buf, 16, false);
+}
+
 // Rewrite the bottom OLED line with upload progress (once per whole %).
 static void show_progress(httpd_req_t *req, int remaining) {
     static int last_pct = -1;
     int pct = 100 - remaining * 100 / req->content_len;
-    if (pct != last_pct && pct >= 0 && pct <= 100) {
-        char line[17];
-        snprintf(line, sizeof(line), "Upload %3d%%     ", pct);
-        ssd1306_display_text(&ota_display, 3, line, 16, false);
+    if(pct != last_pct && pct >= 0 && pct <= 100) {
+        ota_line(3, "Upload %d%%", pct);
         last_pct = pct;
     }
 }
@@ -97,7 +111,7 @@ static esp_err_t update_post_handler(httpd_req_t *req) {
         return ESP_FAIL;
     }
 
-    ssd1306_display_text(&ota_display, 3, "Rebooting...     ", 16, false);
+    ota_line(3, "Rebooting...");
     httpd_resp_sendstr(req, "Update complete, rebooting.\n");
     vTaskDelay(pdMS_TO_TICKS(500));  // let the response reach the browser
     esp_restart();
@@ -156,14 +170,15 @@ void ota_mode(void) {
     // the OTA path runs. Validity is decided solely by ota_boot_watchdog()
     // after a normal boot.
 
+    // Every OLED line goes through ota_line(): the ssd1306 driver draws
+    // exactly text_len bytes with no NUL check, so lines are space-padded to
+    // the full 16. Version comes from git describe and already carries the
+    // "v" in tagged builds — no literal here.
     const char *ver = esp_app_get_description()->version;
-    char l0[17], l2[17];
-    snprintf(l0, sizeof(l0), "OTA v%-10.10s", ver);
-    snprintf(l2, sizeof(l2), "PW:%.11s", ota_psk);
-    ssd1306_display_text(&ota_display, 0, l0, 16, false);
-    ssd1306_display_text(&ota_display, 1, "AP:" OTA_SSID " ", 16, false);
-    ssd1306_display_text(&ota_display, 2, l2, 16, false);
-    ssd1306_display_text(&ota_display, 3, "192.168.4.1       ", 16, false);
+    ota_line(0, "OTA %s", ver);
+    ota_line(1, "AP: %s", OTA_SSID);
+    ota_line(2, "PW: %s", ota_psk);
+    ota_line(3, "Open 192.168.4.1");
 
     ESP_LOGI(TAG, "OTA mode: SSID %s pass %s http://192.168.4.1", OTA_SSID, ota_psk);
     while (1) vTaskDelay(portMAX_DELAY);
