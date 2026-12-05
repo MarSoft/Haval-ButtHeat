@@ -291,6 +291,10 @@ GPIO2/8/9 are strapping pins. I2C pull-ups keep 8/9 high; the encoders have no e
     is only rated ~20–24 V, so the TVS choice matters (load dump).
 9. Check the SuperMini underside for exposed copper (USB shell legs etc.) over the WROOM's
    centre GND pad / vias.
+13. **U4 footprint lacks the exposed pad** (2026-12-05; errata for a next board version, if any).
+    MP2307DN is SOIC-8 with a GND/thermal belly pad; the board uses `Package_SO:SOIC-8_3.9x4.9mm_P1.27mm`,
+    so that pad is left unsoldered (thermal path only). Replace with the KiCad `SOIC-8-1EP_3.9x4.9mm_P1.27mm`
+    variant (belly pad to GND); layout fixes (BUCK_EN track runs under the body) go with it.
 
 ## 7. Tooling notes
 - KiCad 10 on NixOS; stock libraries resolve in the kcaa MCP (after its library-path fix; rebuild
