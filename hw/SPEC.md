@@ -196,10 +196,15 @@ file names and the FreeCAD `V2 Case` group / `V2Vars` VarSet are internal and un
   desoldered from a Mini360 (sizes from its STEP: SOIC-8, IHLP-2525 inductor, 1206 / 0603).
 - MP2307 SOIC-8: 1 BS, 2 IN, 3 SW, 4 GND, 5 FB, 6 COMP, 7 EN, 8 SS.
   Board refs (Mini360 ref → ours): U4 MP2307; L1 2 µH IHLP-2525 (SW→+5V); C3 12 µF 1206 input
-  (C1); C4 12 µF 1206 output (C2); C5 4.7 nF 0603 COMP→RC (C3); R3 8.2k 0603 RC→GND; C6 0.1 µF
-  0603 SS (C4); C7 10 nF 0603 BS–SW (C5); R4 100k 0603 EN→VIN; R2 8.2k 0603 FB→GND;
-  **R5 39k 0603 FB→+5V_BUCK (≈5.27 V before D6)**, RV1 220k trimmer (TC33X-class footprint for the EVM-3E)
-  in parallel position, normally **DNP**.
+  (C1); C4 12 µF 1206 output (C2); C5 4.7 nF 0603 COMP→RC (C3); **R3 1.5k 0603 RC→GND** (built
+  with 8.2k until 2026-12-07, see “First board bring-up”); C6 0.1 µF 0603 SS (C4); C7 10 nF 0603
+  BS–SW (C5); R4 100k 0603 EN→VIN; R2 8.2k 0603 FB→GND; **R5 39k 0603 FB→+5V_BUCK (≈5.3 V before
+  D6)**, RV1 220k trimmer (TC33X-class footprint for the EVM-3E) in parallel position, normally
+  **DNP**.
+- **Take U4, L1, C5 and R3 from one known-good Mini360**; the donor variants differ. Markings on a
+  good one: `152` (1.5k) at COMP, `822` at FB→GND, `104` at EN. With the `822` compensation variant
+  the loop oscillated on this board (30–35 mA idle, 1.2–1.5 V output ripple at ~100–160 kHz); with
+  1.5k: 9 mA idle, clean 339 kHz meander, 5.23–5.48 V at C4.
 - Input protection ahead of it: D2 reverse-polarity Schottky (SMA, e.g. SS34), D3 TVS (SMA,
   e.g. SMAJ18A — MP2307 input max ~23 V). No fuse (1 A fuse at the car tap).
 - Placement: top band right of the display — D2/D3 at x 20 … 34 above the right button,
@@ -292,9 +297,17 @@ GPIO2/8/9 are strapping pins. I2C pull-ups keep 8/9 high; the encoders have no e
 9. Check the SuperMini underside for exposed copper (USB shell legs etc.) over the WROOM's
    centre GND pad / vias.
 13. **U4 footprint lacks the exposed pad** (2026-12-05; errata for a next board version, if any).
-    MP2307DN is SOIC-8 with a GND/thermal belly pad; the board uses `Package_SO:SOIC-8_3.9x4.9mm_P1.27mm`,
-    so that pad is left unsoldered (thermal path only). Replace with the KiCad `SOIC-8-1EP_3.9x4.9mm_P1.27mm`
-    variant (belly pad to GND); layout fixes (BUCK_EN track runs under the body) go with it.
+    The MPS part is SOIC-8 with a GND/thermal belly pad (some MP2307DN-marked parts have none);
+    the board uses `Package_SO:SOIC-8_3.9x4.9mm_P1.27mm`, so that pad is left unsoldered (thermal
+    path only). Replace with the KiCad `SOIC-8-1EP_3.9x4.9mm_P1.27mm` variant (belly pad to GND);
+    layout fixes (BUCK_EN track runs under the body) go with it.
+14. **Buck hot loop** (2026-12-07, next revision). C3 reaches U4 IN through two vias and 4 mm of
+    back-side track, and U4 GND leaves through one 0.3 mm via. The datasheet wants the input
+    capacitor directly across IN and GND. Re-measure the SW turn-on overshoot now that R3 is fixed
+    (18–20.7 V at 14 V input was seen only while the loop was oscillating) before deciding.
+15. **Unverified fitted values** (2026-12-07): L1 (schematic 2.2 µH) and C5 (schematic 4.7 nF) are
+    donor parts from the good module and no meter here reads them. Check markings or measure before
+    changing the schematic.
 
 ## 7. Tooling notes
 - KiCad 10 on NixOS; stock libraries resolve in the kcaa MCP (after its library-path fix; rebuild
@@ -459,6 +472,8 @@ GPIO2/8/9 are strapping pins. I2C pull-ups keep 8/9 high; the encoders have no e
   - **Milled outline:** outer perimeter 378.8 mm; one internal cut-out, the display-flex slot (2 × 12.6 mm, R1 ends), 27.5 mm, which needs a mill bit ≤ 2.0 mm.
   - **Plated oval slots:** 2.8 × 2.0 for the encoder lugs (6×).
   - H1/H2 are Ø2.2 NPTH drills.
+  - **2026-12-07:** first board assembled through the buck; R3 corrected to 1.5k. See “First board
+    bring-up (2026-12-05 … 12-07)”.
 
 ## J1 → JST ZH side-entry S4B-ZR (2026-11-19)
 - The kit came with S4B-ZR (side entry) instead of B4B; the user prefers it. It solders into the same 4 holes (1.5 mm row at y 26.7); pin numbering is mirrored by the flipped orientation, which doesn't matter because the cable side is wired to suit.
@@ -534,3 +549,26 @@ GPIO2/8/9 are strapping pins. I2C pull-ups keep 8/9 high; the encoders have no e
 - **Checked:** the saddle is clear of the left part both at home and when pushed straight up from below; it is clear of both plates, the board and J1.
 - **Assembly:** front part upside down, board not fitted. Lay the cable under the case bars and into the exit channel, push the saddle straight up, and screw until it stops.
 - 2026-11-22 fix: the screw ring and web are now ONE plan outline (the convex hull of the ring and the body's outer edge over ±3 mm), extruded from the base bottom to the hard stop, with the cable's space cut out inside R 25.9. The earlier trapezoid web only grazed the ring and left slots on both sides. Re-checked: no overlap with the left part (at home and during insertion) or the plates; the foot rests fully on the plate.
+
+## First board bring-up (2026-12-05 … 12-07)
+- Assembled step by step, starting with the buck: the buck section (U4, L1, C3–C7, R2–R5), then
+  D5, D6, J2 with R13/R14, C2, C21 and R12.
+- **R3 8.2k → 1.5k.** With 8.2k the loop limit-cycled: 30–35 mA at no load, 1.2–1.5 V output ripple
+  at ~100–160 kHz, U4 warm, 1.5–2.4 µs pulses with skipped cycles. FB still averaged 0.926 V, so
+  nothing pointed at the divider. 8.2k with the 10–12 µF output capacitor puts the loop crossover
+  near 90 kHz, against the datasheet's limit of a tenth of the switching frequency (34 kHz). With
+  1.5k: 9 mA idle, clean 339 kHz meander, 5.23–5.48 V at C4.
+- **Dead ends:** swapping the chip, the inductor and C5 one at a time from a good module changed
+  nothing; C3 and C4 measured present. Check the compensation before replacing parts.
+- **Mini360 variants differ.** The known-good one idles at 6–9 mA on its own board and has `152` at
+  COMP, `822` at FB→GND, `104` at EN. The first donor had `822` in both resistor positions; that
+  variant is suspect (a sibling module tested faulty) and its chip idled at 18 mA in a good module.
+- **MP2307DN-marked parts:** some have the exposed pad, some don't. 6–9 mA idle is normal for these
+  modules (datasheet quiescent is 1.3 mA). A DMM probe on FB can excite a marginal loop (the
+  inductor sings), so don't judge behaviour while probing FB.
+- **Unloaded +5V after D6 reads the ripple peak** (5.345 V against 5.29 V averaged at C4) until
+  something draws from the rail. Check the loaded rail before fitting U3 (TJA1051: 5.5 V absolute
+  maximum).
+- **Unresolved:** the first donor's chip showed a ≈39 kΩ FB→GND path only while mounted on the
+  carrier, gone once lifted. `bom/ibom.html` still lists R3 as 8.2k (generated file; regenerate it
+  through InteractiveHtmlBom).
