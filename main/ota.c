@@ -146,7 +146,7 @@ static void softap_init(void) {
         .ap = {
             .ssid = OTA_SSID,
             .ssid_len = strlen(OTA_SSID),
-            .authmode = WIFI_AUTH_WPA_WPA2_PSK,
+            .authmode = WIFI_AUTH_WPA2_PSK,
             .max_connection = 1,
         },
     };
