@@ -572,3 +572,19 @@ GPIO2/8/9 are strapping pins. I2C pull-ups keep 8/9 high; the encoders have no e
 - **Unresolved:** the first donor's chip showed a ≈39 kΩ FB→GND path only while mounted on the
   carrier, gone once lifted. `bom/ibom.html` still lists R3 as 8.2k (generated file; regenerate it
   through InteractiveHtmlBom).
+- **Rest of the board (2026-12-07):** U5, U1 (WROOM) and U3 (TJA) fitted, flashed and running, +5V
+  in range. Display option 3: module parts moved to the rear footprints, glass flex soldered to J4.
+  It stayed blank until a cold joint on **J4 pin 9 (RES#)** was resoldered. Fitted donor caps
+  measured in circuit: C10 930 nF, C11 900 nF, C15 10 µF (schematic says 1 µF; harmless, it only
+  lengthens the reset delay to about 75 ms). C12/C13/C14 all sit on +3V3, so their order doesn't
+  matter.
+- **Wi-Fi (OTA mode), 2026-12-07:** the SoftAP starts (`mode : softAP`, DHCP server up,
+  `ButtHeat-OTA`, PSK `BH-098EA2EC`, channel 1) and a laptop lists it at 69–85 % signal, so the
+  radio and antenna work within the "reduced range" accepted for this build. A station scan added to
+  OTA mode (`wifi_scan_diag()` in `main/ota.c`, a few seconds before the AP starts) hears 6 networks,
+  strongest −55 dBm, weakest −92 dBm. The AP was WPA/WPA2 mixed (the laptop showed "WPA1 WPA2") and
+  is now WPA2-only, as the README always said. Still open: a Redmi Note 8 Pro (Android 11) doesn't
+  list the network at 5 cm from the antenna; test at 0.5–1 m and other orientations before blaming
+  the phone. 3V3 in OTA mode is 3.22–3.36 V with the probe ground on the board; apparent 400 mV
+  bursts were ground-lead pickup at the bench supply's wire. Input current at 12 V: 20 mA idle
+  (22 mA with encoder clicks), 60 mA in OTA mode.
