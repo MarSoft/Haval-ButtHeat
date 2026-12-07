@@ -384,6 +384,7 @@ static void display_task(void *arg) {
             need_redraw = false;
         } else if(!active && need_redraw) {
             ESP_LOGI(TAG, "Disp passive");
+            ssd1306_hardware_scroll(&dev, SCROLL_STOP);
             ssd1306_clear_screen(&dev, false);
             char *banner = "Haval Dargo    ";
             ssd1306_display_text(&dev, 1, banner, strlen(banner), false);
@@ -393,7 +394,8 @@ static void display_task(void *arg) {
             scroll_left = true;
             need_redraw = false;
         } else if(!active) {
-            // Alternate scroll direction for idle animation
+            // Alternating the idle scroll: the SSD1306 garbles its RAM if its setup changes mid-scroll
+            ssd1306_hardware_scroll(&dev, SCROLL_STOP);
             ssd1306_hardware_scroll(&dev, scroll_left ? SCROLL_LEFT : SCROLL_RIGHT);
             scroll_left = !scroll_left;
         }
