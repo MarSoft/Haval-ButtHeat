@@ -13,6 +13,7 @@
 #include <stdio.h>
 #include <string.h>
 #include <sys/param.h>
+#include <stdlib.h>
 
 #include "esp_app_desc.h"
 #include "esp_err.h"
@@ -123,6 +124,44 @@ static const httpd_uri_t index_get = {
 static const httpd_uri_t update_post = {
     .uri = "/update", .method = HTTP_POST, .handler = update_post_handler};
 
+// One-off site survey before the AP comes up: what this antenna itself hears,
+// on the console. Runs as a station, so it needs NVS and the default event
+// loop, both already up; the AP driver is initialised afresh afterwards.
+static void wifi_scan_diag(void) {
+    wifi_init_config_t cfg = WIFI_INIT_CONFIG_DEFAULT();
+    ESP_ERROR_CHECK(esp_wifi_init(&cfg));
+    ESP_ERROR_CHECK(esp_wifi_set_mode(WIFI_MODE_STA));
+    ESP_ERROR_CHECK(esp_wifi_start());
+
+    const wifi_scan_config_t scan = { .show_hidden = true };
+    esp_err_t err = esp_wifi_scan_start(&scan, true);
+    if(err == ESP_OK) {
+        uint16_t n = 0;
+        ESP_ERROR_CHECK(esp_wifi_scan_get_ap_num(&n));
+        wifi_ap_record_t *recs = calloc(n, sizeof(*recs));
+        if(recs == NULL && n) {
+            ESP_LOGE(TAG, "Wi-Fi scan: no memory for %u records", n);
+            n = 0;
+        }
+        uint16_t got = n;
+        if(n) ESP_ERROR_CHECK(esp_wifi_scan_get_ap_records(&got, recs));
+        int best = 0;
+        for(int i = 0; i < got; i++)
+            if(i == 0 || recs[i].rssi > best) best = recs[i].rssi;
+        ESP_LOGI(TAG, "Wi-Fi scan: %u APs heard", got);
+        if(got) ESP_LOGI(TAG, "  strongest %d dBm; first ones:", best);
+        for(int i = 0; i < MIN(got, 8); i++)
+            ESP_LOGI(TAG, "  %d dBm  ch%u  %.*s", recs[i].rssi, recs[i].primary,
+                     (int)sizeof(recs[i].ssid), recs[i].ssid);
+        free(recs);
+    } else {
+        ESP_LOGE(TAG, "Wi-Fi scan failed: %s", esp_err_to_name(err));
+    }
+
+    esp_wifi_stop();
+    esp_wifi_deinit();
+}
+
 static void softap_init(void) {
     // Wi-Fi requires NVS; nothing else uses it, so a corrupt NVS is just erased.
     esp_err_t err = nvs_flash_init();
@@ -138,6 +177,7 @@ static void softap_init(void) {
 
     ESP_ERROR_CHECK(esp_netif_init());
     ESP_ERROR_CHECK(esp_event_loop_create_default());
+    // wifi_scan_diag();  // debug only
     esp_netif_create_default_wifi_ap();
 
     wifi_init_config_t cfg = WIFI_INIT_CONFIG_DEFAULT();
