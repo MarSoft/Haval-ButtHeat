@@ -363,6 +363,8 @@ static void display_task(void *arg) {
     bool show_ac_ack = false;
 
     // Long press overlay state
+    // TODO: when any knob is pressed, show a hint overlay of what this knob
+    // does on rotate, release, or longer hold.
     uint8_t lp_left_stage = 0;        // 0=none, 1-3=showing slot number
     uint8_t lp_right_stage = 0;
     uint8_t confirm_left_slot = 0;    // 0=none, 1-3=blinking this slot
