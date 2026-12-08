@@ -372,6 +372,13 @@ static void twai_transmit_task(void *arg)
                 twai_node_transmit(twai_node, &msg_fan_set, -1);
                 data_fan[7] = 0;
                 break;
+            case DU_AIRFLOW:
+                ensure_fan_on(data_fan, &msg_fan_set);
+                // 0x367 data[5]: 0x09=face(0), 0x11=face+feet(1), 0x19=feet(2), 0x21=feet+wind(3); 0x01=no change
+                data_fan[5] = (uint8_t)(((action.airflow_dir + 1) << 3) | 1);
+                twai_node_transmit(twai_node, &msg_fan_set, -1);
+                data_fan[5] = 1;
+                break;
             case DU_SEAT_MEMORY:
                 data_seatmem[1] = 3 + action.seat_mem_slot;
                 twai_node_transmit(twai_node, &msg_seatmem_recall, -1);
