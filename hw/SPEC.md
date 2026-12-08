@@ -581,10 +581,14 @@ GPIO2/8/9 are strapping pins. I2C pull-ups keep 8/9 high; the encoders have no e
 - **Wi-Fi (OTA mode), 2026-12-07:** the SoftAP starts (`mode : softAP`, DHCP server up,
   `ButtHeat-OTA`, PSK `BH-098EA2EC`, channel 1) and a laptop lists it at 69–85 % signal, so the
   radio and antenna work within the "reduced range" accepted for this build. A station scan added to
-  OTA mode (`wifi_scan_diag()` in `main/ota.c`, a few seconds before the AP starts) hears 6 networks,
-  strongest −55 dBm, weakest −92 dBm. The AP was WPA/WPA2 mixed (the laptop showed "WPA1 WPA2") and
-  is now WPA2-only, as the README always said. Still open: a Redmi Note 8 Pro (Android 11) doesn't
-  list the network at 5 cm from the antenna; test at 0.5–1 m and other orientations before blaming
-  the phone. 3V3 in OTA mode is 3.22–3.36 V with the probe ground on the board; apparent 400 mV
-  bursts were ground-lead pickup at the bench supply's wire. Input current at 12 V: 20 mA idle
-  (22 mA with encoder clicks), 60 mA in OTA mode.
+  OTA mode (`wifi_scan_diag()` in `main/ota.c`; its call is commented out, enable it for an antenna
+  check) hears 6 networks, strongest −55 dBm, weakest −92 dBm. The AP was WPA/WPA2 mixed (the laptop
+  showed "WPA1 WPA2") and is now WPA2-only, as the README always said. OTA from the laptop works end
+  to end: progress on the OLED, reboot, and the update survives once normal mode has run 5 s;
+  rebooting into OTA mode before that rolls back, as designed. Open: a Redmi Note 8 Pro (Android 11)
+  doesn't list the network at 5, 50 or 100 cm. Espressif's thread on the same symptom (SoftAP
+  invisible to phones, visible to laptops: esp-idf #13508) puts it down to RF and the antenna; this
+  carrier's antenna sits over dense tracks on both layers. Next: other board orientations and a
+  finger on the antenna, a second phone, the prototype in OTA mode. 3V3 in OTA mode is 3.22–3.36 V
+  with the probe ground on the board; apparent 400 mV bursts were ground-lead pickup at the bench
+  supply's wire. Input current at 12 V: 20 mA idle (22 mA with encoder clicks), 60 mA in OTA mode.
