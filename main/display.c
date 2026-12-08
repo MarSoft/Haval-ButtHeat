@@ -24,7 +24,7 @@
 
 #define TAG "ButtHeat"
 #define DISPLAY_CONTRAST_DAY   0xFF
-#define DISPLAY_CONTRAST_NIGHT 0x10
+#define DISPLAY_CONTRAST_NIGHT 0xC0  // ~75% of max; SSD1306 contrast is non-linear, tune on-target
 
 QueueHandle_t display_queue;
 
