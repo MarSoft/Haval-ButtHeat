@@ -48,18 +48,18 @@ typedef enum {
 typedef int8_t butt_temp_t;
 
 typedef enum {
-    MASSAGE_MODE_WAVES = 0,
-    MASSAGE_MODE_DOTS = 1,
-    MASSAGE_MODE_GENERAL = 2,
-    MASSAGE_MODE_SHOULDER = 3,
-    MASSAGE_MODE_WAIST = 4,
+    MASSAGE_MODE_OFF      = 0,
+    MASSAGE_MODE_WAVES    = 1,
+    MASSAGE_MODE_GENERAL  = 2,
+    MASSAGE_MODE_DOTS     = 3,
+    MASSAGE_MODE_SHOULDER = 4,
+    MASSAGE_MODE_WAIST    = 5,
 } massage_mode_t;
 
-// Massage state. Layout is provisional and will change once the real CAN
-// payload is decoded; do not rely on bit positions for wire serialization.
+// Massage state matching 0x2C1 status frame (data[4] >> 5, data[3]).
 typedef struct {
     uint8_t intensity : 2;  // 0=off, 1..3
-    uint8_t mode      : 3;  // massage_mode_t
+    uint8_t mode      : 3;  // massage_mode_t (0..5)
     uint8_t _pad      : 3;
 } __attribute__((packed)) massage_t;
 #define MASSAGE_IS_OFF(m) ((m).intensity == 0)
@@ -99,7 +99,8 @@ typedef enum {
     DU_CAN_ERROR, // put display to "can error" state
     DU_LONGPRESS_STAGE,    // overlay while holding: seat_mem_slot 0=clear, 1-3=slot
     DU_LONGPRESS_CONFIRM,  // confirmed on release: seat_mem_slot 1-3, triggers blink
-    DU_AC_ACK,             // AC controller ack bit changed (leftside = new value)
+    DU_AC_ACK,             // AC controller ack bit changed (ac_ack = new value)
+    DU_NIGHT_MODE,         // headlight/night-mode changed (night_mode = true → dim)
 } data_update_kind_t;
 typedef struct {
     data_update_kind_t kind;
@@ -113,6 +114,7 @@ typedef struct {
         massage_t massage;
         uint8_t seat_mem_slot;
         bool ac_ack;
+        bool night_mode;
     };
 } data_update_t;
 

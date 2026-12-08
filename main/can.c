@@ -33,8 +33,9 @@
 #define CAN_ID_AC_STATUS 0x385
 #define CAN_ID_AC_CONTROL 0x1EE
 #define CAN_ID_SEAT_MEMORY 0x1ED
-// TODO: real ID + filter wiring once the bus has been observed.
-#define CAN_ID_MASSAGE_STATUS 0x000
+#define CAN_ID_MASSAGE_STATUS 0x2C1
+#define CAN_ID_MASSAGE_CONTROL 0x1EB
+#define CAN_ID_LIGHTS_STATUS 0x19C
 
 // RX message struct for ISR → task queue transfer
 typedef struct {
@@ -125,6 +126,7 @@ static bool can_data_changed(uint32_t id, const uint8_t *data) {
 static void twai_receive_task(void *arg)
 {
     bool prev_ac_ack = false;
+    int8_t prev_night_mode = -1;
     while (1) {
         rx_can_msg_t rx_msg;
         if(xQueueReceive(twai_rx_queue, &rx_msg, pdMS_TO_TICKS(500)) != pdTRUE) {
@@ -206,12 +208,39 @@ static void twai_receive_task(void *arg)
                 airflow_dir_t airflow = AIRFLOW_FROM_CAN(rx_msg.data[2]);
                 xQueueOverwrite(airflow_handler.can_queue, &airflow);
                 break;
-            case CAN_ID_MASSAGE_STATUS:
-                // TODO: real parse once the bus layout is known. For now produce
-                // an "off" value so the wiring exercises end-to-end.
-                massage_t massage = { .intensity = 0, .mode = 0 };
+            case CAN_ID_MASSAGE_STATUS: {
+                massage_t massage = {
+                    .intensity = (rx_msg.data[4] >> 5) & 0x03,
+                    .mode      = rx_msg.data[3] & 0x07,
+                };
                 xQueueOverwrite(massage_handler.can_queue, &massage);
                 break;
+            }
+            case CAN_ID_LIGHTS_STATUS: {
+                // Headlight / night-mode CAN frames observed in dark-cabin capture
+                // (knob positions: Off / Parking / On / Auto; Auto had lights on):
+                //   0x19C (20 Hz, no counter/checksum):
+                //     data[1] = 0x08 (night/lights on: Auto, Parking/On) vs 0x00 (day/Off)
+                //   0x165 (50 Hz, counter/checksum in data[0],data[7]; raw stalk switch):
+                //     Auto: data[2]=0x00, data[3]=0xD0
+                //     Mid (Parking/On): data[2]=0x20, data[3]=0xC1
+                //     Off:  data[2]=0x00, data[3]=0xC0
+                //   0x19B (20 Hz, counter/checksum in data[0],data[7]; data[5] 0x68/0x69):
+                //     data[1..3] = 10 01 80 (lights on) vs 00 00 00 (Off)
+                //   0x2E7 (20 Hz, counter/checksum in data[0],data[7]):
+                //     data[1]=0x94, data[3]=0x08, data[5]=0xC0 (lights on) vs 00/00/00 (Off)
+                // Note: 0x19C in Auto during bright daylight not yet verified.
+                bool night_mode = (rx_msg.data[1] & 0x08) != 0;
+                if((int8_t)night_mode != prev_night_mode) {
+                    prev_night_mode = night_mode;
+                    data_update_t dim_msg = {
+                        .kind = DU_NIGHT_MODE,
+                        .night_mode = night_mode,
+                    };
+                    xQueueSend(display_queue, &dim_msg, 0);
+                }
+                break;
+            }
             default:
                 // unsupported message, ignore
                 break;
@@ -274,6 +303,7 @@ static void twai_transmit_task(void *arg)
         0,     // fan_strength: 1..7 (fan-off - some other command), 0 means no change; 0x40: fan off
     };
     uint8_t data_seatmem[8] = {0};
+    uint8_t data_massage[8] = {0};
 
     twai_frame_t msg_buttheat_set = {
         .header = { .id = CAN_ID_HEATER_CONTROL, .dlc = 8 },
@@ -290,6 +320,10 @@ static void twai_transmit_task(void *arg)
     twai_frame_t msg_seatmem_recall = {
         .header = { .id = CAN_ID_SEAT_MEMORY, .dlc = 8 },
         .buffer = data_seatmem, .buffer_len = 8,
+    };
+    twai_frame_t msg_massage_set = {
+        .header = { .id = CAN_ID_MASSAGE_CONTROL, .dlc = 8 },
+        .buffer = data_massage, .buffer_len = 8,
     };
 
     while (1) {
@@ -333,6 +367,27 @@ static void twai_transmit_task(void *arg)
                 data_seatmem[1] = 3 + action.seat_mem_slot;
                 twai_node_transmit(twai_node, &msg_seatmem_recall, -1);
                 break;
+            case DU_MASSAGE: {
+                // Stock 0x1EB protocol: 5x command + 5x idle (data[2]=0x80) at 50ms intervals.
+                // data[2] = intensity << 5 (0x00=off, 0x20..0x60=1..3, 0x80=no change)
+                // data[4..5] = mode << 7 big-endian (0=no change, 1..5=mode)
+                uint16_t mode_bits = (uint16_t)action.massage.mode << 7;
+                memset(data_massage, 0, sizeof(data_massage));
+                data_massage[2] = (uint8_t)(action.massage.intensity << 5);
+                data_massage[4] = (uint8_t)(mode_bits >> 8);
+                data_massage[5] = (uint8_t)(mode_bits & 0xFF);
+                for(int i = 0; i < 5; i++) {
+                    twai_node_transmit(twai_node, &msg_massage_set, -1);
+                    vTaskDelay(pdMS_TO_TICKS(50));
+                }
+                memset(data_massage, 0, sizeof(data_massage));
+                data_massage[2] = 0x80;
+                for(int i = 0; i < 5; i++) {
+                    twai_node_transmit(twai_node, &msg_massage_set, -1);
+                    vTaskDelay(pdMS_TO_TICKS(50));
+                }
+                break;
+            }
             case DU_DISABLE_TWOZONE:
                 if(!twozone_active) {
                     ESP_LOGI(TAG, "Two-zone already disabled");
@@ -400,11 +455,13 @@ void can_init(void) {
         .on_rx_done = twai_rx_isr_cb,
         .on_state_change = twai_state_change_isr_cb,
     }, twai_rx_queue));
-    // Dual filter: exact 0x385 (AC), combined 0x2D1+0x29D (heater+airflow)
-    // 0x2D1 ^ 0x29D = 0x04C (3 bits differ); accepts 8 IDs, only 0x295 extra on bus
+    // Dual filter for 5 RX IDs:
+    //   Filter 1: {0x385, 0x2D1, 0x2C1} → code 0x281, mask 0x6AB
+    //   Filter 2: {0x29D, 0x19C}        → code 0x09C, mask 0x4FE
+    // Only 0x295 leaks through on the vehicle bus.
     twai_mask_filter_config_t filter = twai_make_dual_filter(
-        CAN_ID_AC_STATUS, 0x7FF,                                              // exact 0x385
-        CAN_ID_HEATER_STATUS, ~(CAN_ID_HEATER_STATUS ^ CAN_ID_AIRFLOW_STATUS) & 0x7FF, // 0x2D1+0x29D
+        0x281, 0x6AB,
+        0x09C, 0x4FE,
         false  // standard 11-bit IDs
     );
     ESP_ERROR_CHECK(twai_node_config_mask_filter(twai_node, 0, &filter));

@@ -23,6 +23,8 @@
 #include "display.h"
 
 #define TAG "ButtHeat"
+#define DISPLAY_CONTRAST_DAY   0xFF
+#define DISPLAY_CONTRAST_NIGHT 0x10
 
 QueueHandle_t display_queue;
 
@@ -158,6 +160,8 @@ static void draw_massage_indicator(SSD1306_t *dev, int x, massage_t m) {
                 int lx = ((y / 2) % 2) ? lx1 : lx0;
                 _ssd1306_pixel(dev, lx, y, false);
             }
+            break;
+        default:
             break;
     }
 }
@@ -340,7 +344,7 @@ void display_hw_init(SSD1306_t *dev) {
     i2c_master_init(dev, CONFIG_SDA_GPIO, CONFIG_SCL_GPIO, -1);
     ssd1306_init(dev, 128, 32);
     ssd1306_clear_screen(dev, false);
-    ssd1306_contrast(dev, 0xff);
+    ssd1306_contrast(dev, DISPLAY_CONTRAST_DAY);
 }
 
 static void display_task(void *arg) {
@@ -484,6 +488,10 @@ static void display_task(void *arg) {
                 case DU_AC_ACK:
                     show_ac_ack = msg.ac_ack;
                     need_redraw = true;
+                    break;
+                case DU_NIGHT_MODE:
+                    ESP_LOGI(TAG, "Recvd NIGHT_MODE = %d", msg.night_mode);
+                    ssd1306_contrast(&dev, msg.night_mode ? DISPLAY_CONTRAST_NIGHT : DISPLAY_CONTRAST_DAY);
                     break;
                 default:
                     ESP_LOGE(TAG, "Undef msg %d", msg.kind);
