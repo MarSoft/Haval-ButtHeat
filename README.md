@@ -9,9 +9,22 @@ Hardware and connections
 This shall run on ESP32C3 board with TJA1050 (5V power supply) or similar module, like TJA1051/3 (5V supply and 3V3 logic supported).
 Connect to 5V supply (or more likely IGN 12V) and BD-CAN-1 (see the car schematics which is publicly available).
 
-Controls: two rotary encoders (left and right A/C control, click -> seat heat control, long press -> seat memory recall)
-and SSD1306 0.91" 128x32 tiny display which fits above the "MODE" knob in the car.
-In v1.0 also 3rd encoder for fan speed control.
+Controls: three rotary encoders — `(K1) [display] (K2) (K3)`, K3 is the farthest from the driver —
+and an SSD1306 0.91" 128x32 display which fits above the "MODE" knob in the car.
+
+Control scheme (K1 = left/driver, K2 = right/passenger, K3 = fan). Rows marked "(planned)" are
+not implemented yet; see `main/controls.c` for what is actually wired.
+
+| Gesture | K1 (driver) | K2 (passenger) | K3 (fan) |
+|---|---|---|---|
+| Rotate | Driver A/C temperature | Passenger A/C temperature | Fan speed |
+| Click | Driver seat heat `3→2→1→0→3`; if vent is on, step vent down to 0 | Passenger seat heat, same | **(planned)** Massage: off → restore last mode & intensity (default: waves, max); on → cycle `3→2→1→0` |
+| Press + Rotate | **(planned)** Massage mode, prepared and applied on release | **(planned)** Airflow direction | **(planned)** Seat vent, prepared and applied on release: left = driver vent max, right = passenger vent max, one step back = cancel |
+| Long-press | Seat memory recall (stages 1–3) | Disable two-zone A/C (stage 1) | **(reserved)** Settings menu (later); nothing for now |
+
+Massage intensity follows the seat-heating order (highest first), unlike the stock UI.
+"Prepared" actions show a hint in parentheses while the knob is held; the hint disappears
+when the action is cancelled. Releasing the knob applies whatever is still prepared.
 
 Power (IGN) connection:
 H08/P08 pin29 wire A239 R-Y, IG1, fuse F122 10A
