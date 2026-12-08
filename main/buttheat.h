@@ -81,10 +81,22 @@ typedef enum {
     HANDLER_TYPE_MASSAGE,
 } handler_type_t;
 
+typedef enum {
+    CTRL_STEP,          // relative delta (+1/-1, or 0 for click-cycle)
+    CTRL_SET,           // absolute target value (e.g. -3 for seat vent max)
+    CTRL_PREVIEW_STEP,  // step preview without sending CAN (massage mode)
+    CTRL_PREVIEW_APPLY, // commit previewed value to CAN (massage mode)
+} ctrl_kind_t;
+
+typedef struct {
+    ctrl_kind_t kind;
+    int8_t value;
+} ctrl_msg_t;
+
 typedef struct {
     handler_type_t type;
-    QueueHandle_t control_queue; // capacity: 8, since we don't want to lost those msgs!
-    QueueHandle_t can_queue; // capacity: 1, and new message overwrites existing one.
+    QueueHandle_t control_queue; // capacity: 8, holds ctrl_msg_t
+    QueueHandle_t can_queue;     // capacity: 1, latest-value-wins
     bool leftside;
 } handler_config_t;
 

@@ -69,10 +69,12 @@ static void generic_handler_task(void *ctx) {
     char *kind = is_ac ? "AC" : is_fan ? "FAN" : is_airflow ? "AIRFLOW" : is_massage ? "MASSAGE" : "BUTT";
 
     union_temp_t value = {0};
-    rotary_value_t rotdiff;
+    ctrl_msg_t ctrl;
     union_temp_t canval;
     data_update_t evt;
-
+    // Massage restore & preview state (only used when is_massage)
+    massage_t massage_last = { .intensity = 3, .mode = MASSAGE_MODE_WAVES };
+    massage_mode_t massage_preview = MASSAGE_MODE_OFF;
     evt.kind = is_ac ? DU_AC : is_fan ? DU_FANSPEED : is_airflow ? DU_AIRFLOW
              : is_massage ? DU_MASSAGE : DU_BUTTHEAT;
     evt.leftside = self->leftside;
@@ -126,6 +128,9 @@ static void generic_handler_task(void *ctx) {
             if(settle_until != 0) continue;
 
             //ESP_LOGI(TAG, "%s task %d: got CAN event %d", kind, self->leftside, canval);
+            if(is_massage && !MASSAGE_IS_OFF(canval.massage)) {
+                massage_last = canval.massage;
+            }
             if(value._max == canval._max) continue; // nothing changed
             value._max = canval._max;
             // emit to display
@@ -136,8 +141,9 @@ static void generic_handler_task(void *ctx) {
             else                 evt.butt_temp = value.butt;
             xQueueSend(display_queue, &evt, 0);
         } else if(active_queue == self->control_queue) {
-            xQueueReceive(self->control_queue, &rotdiff, 0);
-            ESP_LOGI(TAG, "%s task %d: got encoder event %d", kind, self->leftside, rotdiff);
+            xQueueReceive(self->control_queue, &ctrl, 0);
+            ESP_LOGI(TAG, "%s task %d: got ctrl kind=%d val=%d", kind, self->leftside, ctrl.kind, ctrl.value);
+            int rotdiff = ctrl.value;
             if(is_ac) {
                 if(value.ac + rotdiff < AC_TEMP_MIN) {
                     if(rotdiff > 0) {
@@ -149,22 +155,69 @@ static void generic_handler_task(void *ctx) {
                     value.ac = MAX(AC_TEMP_LO, MIN(AC_TEMP_HI, value.ac + rotdiff));
                 }
             } else if(is_fan) {
-                // FIXME what about int overflow when going down?
-                value.fan = MAX(FAN_SPEED_OFF, MIN(FAN_SPEED_MAX, value.fan + rotdiff));
+                int next = (int)value.fan + rotdiff;
+                value.fan = (fan_speed_t)MAX(FAN_SPEED_OFF, MIN(FAN_SPEED_MAX, next));
             } else if(is_airflow) {
-                // TODO: airflow control via encoder (not yet wired)
-                value.airflow = MAX(AIRFLOW_FACE, MIN(AIRFLOW_WINDSHIELD, value.airflow + rotdiff));
-            } else if(is_massage) {
-                // Massage is show-only for now; ignore control input.
-                continue;
-            } else {
-                // Cycle heat: 3 → 2 → 1 → 0 → 3. If fan is on (negative), decrease till 0.
-                if(value.butt < 0) {
-                    value.butt++;  // decrease fan speed
-                } else if(value.butt == 0) {
-                    value.butt = 3;
+// #define AIRFLOW_TEST_ALL_MODES  // uncomment to cycle full 0..7 range on-target
+#ifdef AIRFLOW_TEST_ALL_MODES
+                int next = ((int)value.airflow + rotdiff) & 7;
+                value.airflow = (airflow_dir_t)next;
+#else
+                if(value.airflow >= AIRFLOW_WINDSHIELD) {
+                    // From windshield-only (4) or off (7): right → face (0), left → feet+wind (3)
+                    value.airflow = (rotdiff > 0) ? AIRFLOW_FACE : AIRFLOW_FEET_WINDSHIELD;
                 } else {
-                    value.butt--;
+                    int next = (int)value.airflow + rotdiff;
+                    value.airflow = (airflow_dir_t)MAX(AIRFLOW_FACE, MIN(AIRFLOW_FEET_WINDSHIELD, next));
+                }
+#endif
+            } else if(is_massage) {
+                if(ctrl.kind == CTRL_PREVIEW_STEP) {
+                    if(massage_preview == MASSAGE_MODE_OFF) {
+                        massage_preview = (value.massage.mode >= MASSAGE_MODE_WAVES && value.massage.mode <= MASSAGE_MODE_WAIST)
+                                          ? (massage_mode_t)value.massage.mode
+                                          : (massage_mode_t)massage_last.mode;
+                    }
+                    int m = (int)massage_preview - 1 + (rotdiff > 0 ? 1 : -1);
+                    m = ((m % 5) + 5) % 5;
+                    massage_preview = (massage_mode_t)(m + 1);
+                    ESP_LOGI(TAG, "MASSAGE preview mode=%d", massage_preview);
+                    continue;  // preview only; do not send CAN yet (display overlay in step 2)
+                } else if(ctrl.kind == CTRL_PREVIEW_APPLY) {
+                    if(massage_preview == MASSAGE_MODE_OFF) continue;
+                    value.massage.mode = massage_preview;
+                    if(MASSAGE_IS_OFF(value.massage)) {
+                        value.massage.intensity = massage_last.intensity ? massage_last.intensity : 3;
+                    }
+                    massage_last = value.massage;
+                    massage_preview = MASSAGE_MODE_OFF;
+                } else {
+                    // Click: off → restore last (default WAVES, 3); on → 3→2→1→0
+                    if(MASSAGE_IS_OFF(value.massage)) {
+                        value.massage.mode = massage_last.mode ? massage_last.mode : MASSAGE_MODE_WAVES;
+                        value.massage.intensity = massage_last.intensity ? massage_last.intensity : 3;
+                    } else {
+                        value.massage.intensity--;
+                        if(MASSAGE_IS_OFF(value.massage)) {
+                            // User-driven off resets stored intensity to max; mode kept
+                            massage_last.intensity = 3;
+                        } else {
+                            massage_last = value.massage;
+                        }
+                    }
+                }
+            } else {
+                if(ctrl.kind == CTRL_SET) {
+                    value.butt = (butt_temp_t)ctrl.value;
+                } else {
+                    // Cycle heat: 3 → 2 → 1 → 0 → 3. If fan is on (negative), decrease till 0.
+                    if(value.butt < 0) {
+                        value.butt++;  // decrease fan speed
+                    } else if(value.butt == 0) {
+                        value.butt = 3;
+                    } else {
+                        value.butt--;
+                    }
                 }
             }
 
@@ -214,21 +267,19 @@ void app_main(void)
     // Fresh OTA image: mark valid after surviving 5 s of normal operation.
     ota_boot_watchdog();
     //Create handler queues and semaphores
-    left_ac_handler.control_queue = xQueueCreate(8, sizeof(rotary_value_t));
+    left_ac_handler.control_queue = xQueueCreate(8, sizeof(ctrl_msg_t));
     left_ac_handler.can_queue = xQueueCreate(1, sizeof(ac_temp_t));
-    right_ac_handler.control_queue = xQueueCreate(8, sizeof(rotary_value_t));
+    right_ac_handler.control_queue = xQueueCreate(8, sizeof(ctrl_msg_t));
     right_ac_handler.can_queue = xQueueCreate(1, sizeof(ac_temp_t));
-    fan_speed_handler.control_queue = xQueueCreate(8, sizeof(rotary_value_t));
+    fan_speed_handler.control_queue = xQueueCreate(8, sizeof(ctrl_msg_t));
     fan_speed_handler.can_queue = xQueueCreate(1, sizeof(fan_speed_t));
-    airflow_handler.control_queue = xQueueCreate(8, sizeof(rotary_value_t));
+    airflow_handler.control_queue = xQueueCreate(8, sizeof(ctrl_msg_t));
     airflow_handler.can_queue = xQueueCreate(1, sizeof(airflow_dir_t));
-    // NOTE: BUTT control queues hold uint8_t; the handler receives
-    // rotary_value_t (harmless — value ignored, only presence matters).
-    left_butt_handler.control_queue = xQueueCreate(8, sizeof(uint8_t));
+    left_butt_handler.control_queue = xQueueCreate(8, sizeof(ctrl_msg_t));
     left_butt_handler.can_queue = xQueueCreate(1, sizeof(butt_temp_t));
-    right_butt_handler.control_queue = xQueueCreate(8, sizeof(uint8_t));
+    right_butt_handler.control_queue = xQueueCreate(8, sizeof(ctrl_msg_t));
     right_butt_handler.can_queue = xQueueCreate(1, sizeof(butt_temp_t));
-    massage_handler.control_queue = xQueueCreate(8, sizeof(rotary_value_t));
+    massage_handler.control_queue = xQueueCreate(8, sizeof(ctrl_msg_t));
     massage_handler.can_queue = xQueueCreate(1, sizeof(massage_t));
     done_sem  = xSemaphoreCreateBinary();
 

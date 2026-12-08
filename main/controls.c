@@ -30,20 +30,24 @@ static void encoder_cb(const rotary_encoder_event_t *evt, void *ctx) {
     xQueueSendToBack(queue, evt, 0);
 }
 
+// Knob indices matching physical layout: (K1=0) [display] (K2=1) (K3=2)
+enum { KNOB_LEFT = 0, KNOB_RIGHT = 1, KNOB_FAN = 2, KNOB_COUNT = 3 };
+
 // Long press custom handling
 #define RE_ET_LONGPRESS_TICK 99  // synthetic event type for timer ticks
 #define LONGPRESS_INTERVAL_US (1000 * 1000)  // 1 second between stages
-#define LONGPRESS_MAX_STAGE_LEFT 3   // left knob: stages 1-3, cancel at 4
-#define LONGPRESS_MAX_STAGE_RIGHT 1  // right knob: stage 1 only, cancel at 2
-#define LONGPRESS_MAX_STAGE_FAN 1  // fan knob: stage 1 only, cancel at 2
 
 typedef struct {
-    bool active;
-    uint8_t current_stage; // 0=none, 1-N=slot
-    bool secondary_rotation; // rotation occurred during long press
+    rotary_encoder_handle_t re;
+    const char *name;
+    uint8_t max_stage;       // 0 = long-press disabled/reserved
+    bool lp_active;
+    uint8_t current_stage;   // 0=none, 1..max_stage
+    bool secondary_rotation; // rotation occurred while button held
     bool click_suppressed;   // suppress next BTN_CLICKED event
+    int8_t prepared_vent;    // K3 press+rotate: -1=left vent max, 0=none, +1=right vent max
     esp_timer_handle_t timer;
-} longpress_state_t;
+} knob_t;
 
 typedef struct {
     QueueHandle_t queue;
@@ -59,152 +63,140 @@ static void longpress_timer_cb(void *arg) {
     xQueueSendToBack(ctx->queue, &evt, 0);
 }
 
+static void send_ctrl(handler_config_t *h, ctrl_kind_t kind, int8_t value) {
+    ctrl_msg_t msg = { .kind = kind, .value = value };
+    if(!xQueueSend(h->control_queue, &msg, 0)) {
+        ESP_LOGE(TAG, "Control queue full!");
+    }
+}
+
 static void encoder_router_task(void *arg) {
     QueueHandle_t encoder_queue = xQueueCreate(16, sizeof(rotary_encoder_event_t));
 
     // Future buttons are wired to the same pins as ENC3 A/B; ENC3 rests with
     // A/B disconnected between detents, so real buttons will need dedup logic
     // to tell button presses from encoder transitions.
-    rotary_encoder_config_t cfg_left = ROTARY_ENCODER_DEFAULT_CONFIG();
-    cfg_left.pin_a = CONFIG_ENCODER_LEFT_A;
-    cfg_left.pin_b = CONFIG_ENCODER_LEFT_B;
-    cfg_left.pin_btn = CONFIG_BTN_LEFT;
-    cfg_left.btn_long_press_time_us = UINT32_MAX; // disable library long press
-    cfg_left.callback = encoder_cb;
-    cfg_left.callback_ctx = encoder_queue;
-    rotary_encoder_config_t cfg_right = ROTARY_ENCODER_DEFAULT_CONFIG();
-    cfg_right.pin_a = CONFIG_ENCODER_RIGHT_A;
-    cfg_right.pin_b = CONFIG_ENCODER_RIGHT_B;
-    cfg_right.pin_btn = CONFIG_BTN_RIGHT;
-    cfg_right.btn_long_press_time_us = UINT32_MAX; // disable library long press
-    cfg_right.callback = encoder_cb;
-    cfg_right.callback_ctx = encoder_queue;
-    rotary_encoder_config_t cfg_fan = ROTARY_ENCODER_DEFAULT_CONFIG();
-    cfg_fan.pin_a = CONFIG_ENCODER_FAN_A;
-    cfg_fan.pin_b = CONFIG_ENCODER_FAN_B;
-    cfg_fan.pin_btn = CONFIG_BTN_FAN;
-    cfg_fan.btn_long_press_time_us = UINT32_MAX; // disable library long press
-    cfg_fan.callback = encoder_cb;
-    cfg_fan.callback_ctx = encoder_queue;
-
-    rotary_encoder_handle_t re_left = NULL, re_right = NULL, re_fan;
-    ESP_ERROR_CHECK(rotary_encoder_create(&cfg_left, &re_left));
-    rotary_encoder_enable_acceleration(re_left, 10);
-    ESP_ERROR_CHECK(rotary_encoder_create(&cfg_right, &re_right));
-    rotary_encoder_enable_acceleration(re_right, 10);
-    ESP_ERROR_CHECK(rotary_encoder_create(&cfg_fan, &re_fan));
-    rotary_encoder_enable_acceleration(re_fan, 10);
-
-    // Long press state (task never returns, so local vars stay valid for timer callbacks)
-    longpress_timer_ctx_t lp_ctx_left, lp_ctx_right, lp_ctx_fan;
-    longpress_state_t lp_left = {0}, lp_right = {0}, lp_fan = {0};
-
-    lp_ctx_left = (longpress_timer_ctx_t){ .queue = encoder_queue, .sender = re_left };
-    lp_ctx_right = (longpress_timer_ctx_t){ .queue = encoder_queue, .sender = re_right };
-    lp_ctx_fan = (longpress_timer_ctx_t){ .queue = encoder_queue, .sender = re_fan };
-
-    esp_timer_create_args_t timer_args_left = {
-        .callback = longpress_timer_cb,
-        .arg = &lp_ctx_left,
-        .name = "lp_left",
+    const struct { int a, b, btn; const char *name; uint8_t max_stage; } pin_cfg[KNOB_COUNT] = {
+        [KNOB_LEFT]  = { CONFIG_ENCODER_LEFT_A,  CONFIG_ENCODER_LEFT_B,  CONFIG_BTN_LEFT,  "left",  3 },
+        [KNOB_RIGHT] = { CONFIG_ENCODER_RIGHT_A, CONFIG_ENCODER_RIGHT_B, CONFIG_BTN_RIGHT, "right", 1 },
+        [KNOB_FAN]   = { CONFIG_ENCODER_FAN_A,   CONFIG_ENCODER_FAN_B,   CONFIG_BTN_FAN,   "fan",   0 },
     };
-    esp_timer_create_args_t timer_args_right = {
-        .callback = longpress_timer_cb,
-        .arg = &lp_ctx_right,
-        .name = "lp_right",
-    };
-    esp_timer_create_args_t timer_args_fan = {
-        .callback = longpress_timer_cb,
-        .arg = &lp_ctx_fan,
-        .name = "lp_fan",
-    };
-    ESP_ERROR_CHECK(esp_timer_create(&timer_args_left, &lp_left.timer));
-    ESP_ERROR_CHECK(esp_timer_create(&timer_args_right, &lp_right.timer));
-    ESP_ERROR_CHECK(esp_timer_create(&timer_args_fan, &lp_fan.timer));
 
-    // now that init is done, listen on queue and route
+    knob_t knobs[KNOB_COUNT] = {0};
+    longpress_timer_ctx_t lp_ctx[KNOB_COUNT] = {0};
+
+    for(int i = 0; i < KNOB_COUNT; i++) {
+        rotary_encoder_config_t cfg = ROTARY_ENCODER_DEFAULT_CONFIG();
+        cfg.pin_a = pin_cfg[i].a;
+        cfg.pin_b = pin_cfg[i].b;
+        cfg.pin_btn = pin_cfg[i].btn;
+        cfg.btn_long_press_time_us = UINT32_MAX; // disable library long press
+        cfg.callback = encoder_cb;
+        cfg.callback_ctx = encoder_queue;
+        ESP_ERROR_CHECK(rotary_encoder_create(&cfg, &knobs[i].re));
+        rotary_encoder_enable_acceleration(knobs[i].re, 10);
+        knobs[i].name = pin_cfg[i].name;
+        knobs[i].max_stage = pin_cfg[i].max_stage;
+
+        lp_ctx[i] = (longpress_timer_ctx_t){ .queue = encoder_queue, .sender = knobs[i].re };
+        esp_timer_create_args_t targs = {
+            .callback = longpress_timer_cb,
+            .arg = &lp_ctx[i],
+            .name = pin_cfg[i].name,
+        };
+        ESP_ERROR_CHECK(esp_timer_create(&targs, &knobs[i].timer));
+    }
+
     while(1) {
         rotary_encoder_event_t evt;
         if(!xQueueReceive(encoder_queue, &evt, portMAX_DELAY)) {
-            continue; // nothing received
+            continue;
         }
 
-        bool leftside = false, fanside = false;
-        if(evt.sender == re_left) {
-            leftside = true;
-        } else if(evt.sender == re_right) {
-            leftside = false;
-        } else if(evt.sender == re_fan) {
-            fanside = true;
-        } else {
+        int idx = -1;
+        for(int i = 0; i < KNOB_COUNT; i++) {
+            if(evt.sender == knobs[i].re) { idx = i; break; }
+        }
+        if(idx < 0) {
             ESP_LOGE(TAG, "Unknown sender %p", evt.sender);
             continue;
         }
 
-        longpress_state_t *lp = leftside ? &lp_left : &lp_right;
-        int max_stage = fanside ? LONGPRESS_MAX_STAGE_FAN : leftside ? LONGPRESS_MAX_STAGE_LEFT : LONGPRESS_MAX_STAGE_RIGHT;
-        uint8_t dummy = 0;
+        knob_t *k = &knobs[idx];
+        bool leftside = (idx == KNOB_LEFT);
+        bool fanside  = (idx == KNOB_FAN);
 
         // Cast to int: evt.type is rotary_encoder_event_type_t but we also handle
         // our synthetic RE_ET_LONGPRESS_TICK which is outside the enum.
         switch((int)evt.type) {
             case RE_ET_CHANGED:
-                if(lp->active) {
+                if(k->lp_active) {
                     // Cancel long press, enter secondary rotation mode
-                    esp_timer_stop(lp->timer);
-                    lp->active = false;
-                    lp->current_stage = 0;
-                    lp->secondary_rotation = true;
-                    lp->click_suppressed = true;
+                    esp_timer_stop(k->timer);
+                    k->lp_active = false;
+                    k->current_stage = 0;
+                    k->secondary_rotation = true;
+                    k->click_suppressed = true;
                     data_update_t du_cancel = {
                         .kind = DU_LONGPRESS_STAGE,
                         .leftside = leftside,
+                        .fanside = fanside,
                         .seat_mem_slot = 0,
                     };
                     xQueueSend(display_queue, &du_cancel, 0);
                 }
-                if(lp->secondary_rotation) {
-                    // handle secondary rotation (button held + rotate):
-                    // for now it controls fan
-                    xQueueSend(fan_speed_handler.control_queue, &evt.diff, 0);
-                    ESP_LOGD(TAG, "Secondary rotation %d (%s)", evt.diff, leftside ? "left" : "right");
-                } else {
-                    // Normal rotation → AC control (or fan for enc3)
-                    if(!xQueueSend((fanside ? fan_speed_handler : leftside ? left_ac_handler : right_ac_handler).control_queue, &evt.diff, 0)) {
-                        ESP_LOGE(TAG, "Rot: queue full!");
+                if(k->secondary_rotation) {
+                    if(idx == KNOB_LEFT) {
+                        send_ctrl(&massage_handler, CTRL_PREVIEW_STEP, (int8_t)evt.diff);
+                    } else if(idx == KNOB_RIGHT) {
+                        send_ctrl(&airflow_handler, CTRL_STEP, (int8_t)evt.diff);
+                    } else {
+                        // K3 press+rotate: -1=left vent max, 0=cancel, +1=right vent max
+                        if(evt.diff < 0) {
+                            k->prepared_vent = (k->prepared_vent > 0) ? 0 : -1;
+                        } else if(evt.diff > 0) {
+                            k->prepared_vent = (k->prepared_vent < 0) ? 0 : 1;
+                        }
+                        ESP_LOGI(TAG, "K3 prepared_vent = %d", k->prepared_vent);
                     }
+                } else {
+                    handler_config_t *h = (idx == KNOB_LEFT)  ? &left_ac_handler
+                                        : (idx == KNOB_RIGHT) ? &right_ac_handler
+                                                              : &fan_speed_handler;
+                    send_ctrl(h, CTRL_STEP, (int8_t)evt.diff);
                 }
                 break;
 
             case RE_ET_BTN_PRESSED:
-                lp->active = true;
-                lp->current_stage = 0;
-                lp->secondary_rotation = false;
-                lp->click_suppressed = false;
-                esp_timer_start_once(lp->timer, LONGPRESS_INTERVAL_US);
-                ESP_LOGI(TAG, "Button pressed (%s), tracking long press", fanside ? "fan" : leftside ? "left" : "right");
+                k->lp_active = true;
+                k->current_stage = 0;
+                k->secondary_rotation = false;
+                k->click_suppressed = false;
+                k->prepared_vent = 0;
+                if(k->max_stage > 0) {
+                    esp_timer_start_once(k->timer, LONGPRESS_INTERVAL_US);
+                }
+                ESP_LOGI(TAG, "Button pressed (%s)", k->name);
                 break;
 
             case RE_ET_LONGPRESS_TICK:
-                if(!lp->active) break; // race with release, ignore
-                lp->current_stage++;
-                if(lp->current_stage <= max_stage) {
-                    // Show stage on display
+                if(!k->lp_active) break; // race with release, ignore
+                k->current_stage++;
+                if(k->current_stage <= k->max_stage) {
                     data_update_t du_stage = {
                         .kind = DU_LONGPRESS_STAGE,
                         .leftside = leftside,
                         .fanside = fanside,
-                        .seat_mem_slot = lp->current_stage,
+                        .seat_mem_slot = k->current_stage,
                     };
                     xQueueSend(display_queue, &du_stage, 0);
-                    // Schedule next tick
-                    esp_timer_start_once(lp->timer, LONGPRESS_INTERVAL_US);
-                    ESP_LOGI(TAG, "Long press stage %d (%s)", lp->current_stage, fanside ? "fan" : leftside ? "left" : "right");
+                    esp_timer_start_once(k->timer, LONGPRESS_INTERVAL_US);
+                    ESP_LOGI(TAG, "Long press stage %d (%s)", k->current_stage, k->name);
                 } else {
                     // Cancel — held too long
-                    lp->active = false;
-                    lp->current_stage = 0;
-                    lp->click_suppressed = true;
+                    k->lp_active = false;
+                    k->current_stage = 0;
+                    k->click_suppressed = true;
                     data_update_t du_cancel = {
                         .kind = DU_LONGPRESS_STAGE,
                         .leftside = leftside,
@@ -212,31 +204,33 @@ static void encoder_router_task(void *arg) {
                         .seat_mem_slot = 0,
                     };
                     xQueueSend(display_queue, &du_cancel, 0);
-                    ESP_LOGI(TAG, "Long press cancelled (held too long, %s)", fanside ? "fan" : leftside ? "left" : "right");
+                    ESP_LOGI(TAG, "Long press cancelled (%s)", k->name);
                 }
                 break;
 
             case RE_ET_BTN_RELEASED: {
-                esp_timer_stop(lp->timer);
-                uint8_t stage = lp->current_stage;
-                bool was_secondary = lp->secondary_rotation;
-                lp->active = false;
-                lp->current_stage = 0;
-                lp->secondary_rotation = false;
+                esp_timer_stop(k->timer);
+                uint8_t stage = k->current_stage;
+                bool was_secondary = k->secondary_rotation;
+                int8_t vent = k->prepared_vent;
+                k->lp_active = false;
+                k->current_stage = 0;
+                k->secondary_rotation = false;
+                k->prepared_vent = 0;
 
                 if(was_secondary) {
-                    // Rotation cancelled the long press — suppress click, no action
-                    lp->click_suppressed = true;
-                } else if(stage >= 1 && stage <= max_stage) {
-                    // Apply the action
-                    if(fanside) {
-                        // TODO: no action yet
-                    } else if(leftside) {
+                    k->click_suppressed = true;
+                    if(idx == KNOB_LEFT) {
+                        send_ctrl(&massage_handler, CTRL_PREVIEW_APPLY, 0);
+                    } else if(idx == KNOB_FAN && vent != 0) {
+                        send_ctrl(vent < 0 ? &left_butt_handler : &right_butt_handler, CTRL_SET, -3);
+                    }
+                } else if(stage >= 1 && stage <= k->max_stage) {
+                    if(idx == KNOB_LEFT) {
                         seat_memory_apply(stage);
-                    } else {
+                    } else if(idx == KNOB_RIGHT) {
                         disable_twozone_ac();
                     }
-                    // Show confirmation blink
                     data_update_t du_confirm = {
                         .kind = DU_LONGPRESS_CONFIRM,
                         .leftside = leftside,
@@ -244,23 +238,21 @@ static void encoder_router_task(void *arg) {
                         .seat_mem_slot = stage,
                     };
                     xQueueSend(display_queue, &du_confirm, 0);
-                    lp->click_suppressed = true;
-                    ESP_LOGI(TAG, "Long press applied stage %d (%s)", stage, leftside ? "left" : "right");
+                    k->click_suppressed = true;
+                    ESP_LOGI(TAG, "Long press applied stage %d (%s)", stage, k->name);
                 }
-                // If stage == 0 and !was_secondary: short press, let BTN_CLICKED through
                 break;
             }
 
             case RE_ET_BTN_CLICKED:
-                if(lp->click_suppressed) {
-                    lp->click_suppressed = false;
+                if(k->click_suppressed) {
+                    k->click_suppressed = false;
                     break;
                 }
-                // Normal click → butt heat toggle
-                ESP_LOGI(TAG, "BTN click (%s)", fanside ? "fan" : leftside ? "left" : "right");
-                if(!xQueueSend((fanside ? fan_speed_handler : leftside ? left_butt_handler : right_butt_handler).control_queue, &dummy, 0)) {
-                    ESP_LOGE(TAG, "Btn: queue full!");
-                }
+                ESP_LOGI(TAG, "BTN click (%s)", k->name);
+                if(idx == KNOB_LEFT)       send_ctrl(&left_butt_handler,  CTRL_STEP, 0);
+                else if(idx == KNOB_RIGHT) send_ctrl(&right_butt_handler, CTRL_STEP, 0);
+                else                       send_ctrl(&massage_handler,    CTRL_STEP, 0);
                 break;
 
             default:
