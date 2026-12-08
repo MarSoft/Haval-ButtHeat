@@ -127,6 +127,7 @@ static void twai_receive_task(void *arg)
 {
     bool prev_ac_ack = false;
     int8_t prev_night_mode = -1;
+    int8_t prev_defrost = -1;
     while (1) {
         rx_can_msg_t rx_msg;
         if(xQueueReceive(twai_rx_queue, &rx_msg, pdMS_TO_TICKS(500)) != pdTRUE) {
@@ -199,7 +200,15 @@ static void twai_receive_task(void *arg)
                 // int cur_temp_in_cabin_info = rx_msg.data[3]? variants:
                 // bool ac_on = rx_msg.data[5] & 0x8 != 0
                 // bool air_from_outside_taken = rx_msg.data[5] & 0x2 != 0
-                // bool windshield_heat = rx_msg.data[5] & 0x10 != 0
+                uint8_t defrost_mask = (rx_msg.data[5] & 0x10) ? 0x01 : 0x00;  // bit 0 = front electric defrost
+                if((int8_t)defrost_mask != prev_defrost) {
+                    prev_defrost = defrost_mask;
+                    data_update_t def_msg = {
+                        .kind = DU_DEFROST,
+                        .defrost_mask = defrost_mask,
+                    };
+                    xQueueSend(display_queue, &def_msg, 0);
+                }
                 xQueueOverwrite(left_ac_handler.can_queue, &ac_left);
                 xQueueOverwrite(right_ac_handler.can_queue, &ac_right);
                 xQueueOverwrite(fan_speed_handler.can_queue, &fan_speed);

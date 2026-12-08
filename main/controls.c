@@ -157,6 +157,10 @@ static void encoder_router_task(void *arg) {
                         } else if(evt.diff > 0) {
                             k->prepared_vent = (k->prepared_vent < 0) ? 0 : 1;
                         }
+                        const char *hint = (k->prepared_vent < 0) ? "(VENT L)"
+                                         : (k->prepared_vent > 0) ? "(VENT R)" : NULL;
+                        data_update_t pmsg = { .kind = DU_PREVIEW, .preview_text = hint };
+                        xQueueSend(display_queue, &pmsg, 0);
                         ESP_LOGI(TAG, "K3 prepared_vent = %d", k->prepared_vent);
                     }
                 } else {
@@ -222,8 +226,12 @@ static void encoder_router_task(void *arg) {
                     k->click_suppressed = true;
                     if(idx == KNOB_LEFT) {
                         send_ctrl(&massage_handler, CTRL_PREVIEW_APPLY, 0);
-                    } else if(idx == KNOB_FAN && vent != 0) {
-                        send_ctrl(vent < 0 ? &left_butt_handler : &right_butt_handler, CTRL_SET, -3);
+                    } else if(idx == KNOB_FAN) {
+                        data_update_t pclr = { .kind = DU_PREVIEW, .preview_text = NULL };
+                        xQueueSend(display_queue, &pclr, 0);
+                        if(vent != 0) {
+                            send_ctrl(vent < 0 ? &left_butt_handler : &right_butt_handler, CTRL_SET, -3);
+                        }
                     }
                 } else if(stage >= 1 && stage <= k->max_stage) {
                     if(idx == KNOB_LEFT) {

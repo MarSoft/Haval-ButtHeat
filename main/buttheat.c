@@ -180,10 +180,17 @@ static void generic_handler_task(void *ctx) {
                     }
                     int m = (int)massage_preview - 1 + (rotdiff > 0 ? 1 : -1);
                     m = ((m % 5) + 5) % 5;
+                    static const char *const mode_names[6] = {
+                        NULL, "(WAVES)", "(GEN)", "(DOTS)", "(SHLDR)", "(WAIST)"
+                    };
                     massage_preview = (massage_mode_t)(m + 1);
                     ESP_LOGI(TAG, "MASSAGE preview mode=%d", massage_preview);
-                    continue;  // preview only; do not send CAN yet (display overlay in step 2)
+                    data_update_t pmsg = { .kind = DU_PREVIEW, .preview_text = mode_names[massage_preview] };
+                    xQueueSend(display_queue, &pmsg, 0);
+                    continue;  // preview only; do not send CAN yet
                 } else if(ctrl.kind == CTRL_PREVIEW_APPLY) {
+                    data_update_t pclr = { .kind = DU_PREVIEW, .preview_text = NULL };
+                    xQueueSend(display_queue, &pclr, 0);
                     if(massage_preview == MASSAGE_MODE_OFF) continue;
                     value.massage.mode = massage_preview;
                     if(MASSAGE_IS_OFF(value.massage)) {

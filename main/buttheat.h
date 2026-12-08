@@ -113,6 +113,8 @@ typedef enum {
     DU_LONGPRESS_CONFIRM,  // confirmed on release: seat_mem_slot 1-3, triggers blink
     DU_AC_ACK,             // AC controller ack bit changed (ac_ack = new value)
     DU_NIGHT_MODE,         // headlight/night-mode changed (night_mode = true → dim)
+    DU_PREVIEW,            // temporary full-width hint while knob held (preview_text, NULL=clear)
+    DU_DEFROST,            // electric defrost status bitmask (bit 0 = front, bit 1 = rear)
 } data_update_kind_t;
 typedef struct {
     data_update_kind_t kind;
@@ -127,6 +129,8 @@ typedef struct {
         uint8_t seat_mem_slot;
         bool ac_ack;
         bool night_mode;
+        const char *preview_text;
+        uint8_t defrost_mask;
     };
 } data_update_t;
 

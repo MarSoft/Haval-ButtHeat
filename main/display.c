@@ -17,6 +17,7 @@
 #include "freertos/task.h"
 #include "sdkconfig.h"
 #include "ssd1306.h"
+#include "font8x8_basic.h"
 #include "font16x28.h"  // generated with tools/gen_font16x28.py
 
 #include "buttheat.h"
@@ -30,37 +31,37 @@ QueueHandle_t display_queue;
 
 /* ------------------------------- Drawing ---------------------------------- */
 
-// Draw seat icon using lines and circles
-// facing_right: true = facing right (for left side), false = facing left (for right side)
-static void draw_seat(SSD1306_t *dev, int x, bool facing_right) {
-    // Seat is 24px wide, 32px tall
-    // Backrest: inclined line leaning back
-    // Seat cushion: horizontal with curved front
+// Blit a literal ASCII-art bitmap ('#' = lit) into the SSD1306 buffer.
+static void draw_bitmap(SSD1306_t *dev, int x0, int y0, const char *const *rows, int nrows) {
+    for(int r = 0; r < nrows; r++) {
+        const char *row = rows[r];
+        for(int c = 0; row[c] != '\0'; c++) {
+            if(row[c] == '#') {
+                _ssd1306_pixel(dev, x0 + c, y0 + r, false);
+            }
+        }
+    }
+}
 
-    if(facing_right) {
-        // Backrest inclined: top-left to bottom-right
-        _ssd1306_line(dev, x+1, 2, x+7, 22, false);
-        _ssd1306_line(dev, x+2, 2, x+8, 22, false);
-        _ssd1306_line(dev, x+3, 2, x+9, 22, false);
-
-        // Seat cushion (y ~25-28)
-        _ssd1306_line(dev, x+7, 25, x+20, 25, false);
-        _ssd1306_line(dev, x+7, 26, x+21, 26, false);
-        _ssd1306_line(dev, x+8, 27, x+21, 27, false);
-        // Front curve
-        _ssd1306_circle(dev, x+18, 27, 3, OLED_DRAW_LOWER_RIGHT, false);
-    } else {
-        // Backrest inclined: top-right to bottom-left
-        _ssd1306_line(dev, x+22, 2, x+16, 22, false);
-        _ssd1306_line(dev, x+21, 2, x+15, 22, false);
-        _ssd1306_line(dev, x+20, 2, x+14, 22, false);
-
-        // Seat cushion
-        _ssd1306_line(dev, x+3, 25, x+16, 25, false);
-        _ssd1306_line(dev, x+2, 26, x+16, 26, false);
-        _ssd1306_line(dev, x+2, 27, x+15, 27, false);
-        // Front curve
-        _ssd1306_circle(dev, x+5, 27, 3, OLED_DRAW_LOWER_LEFT, false);
+// Draw ASCII text using the 8x8 basic font scaled 2x (16x16 per char).
+static void draw_text_x2(SSD1306_t *dev, int x, int y, const char *text) {
+    for(int i = 0; text[i] != '\0'; i++) {
+        uint8_t ch = (uint8_t)text[i];
+        if(ch >= 128) ch = ' ';
+        const uint8_t *glyph = font8x8_basic_tr[ch];
+        for(int col = 0; col < 8; col++) {
+            uint8_t bits = glyph[col];
+            for(int row = 0; row < 8; row++) {
+                if(bits & (1u << row)) {
+                    int px = x + i * 16 + col * 2;
+                    int py = y + row * 2;
+                    _ssd1306_pixel(dev, px,     py,     false);
+                    _ssd1306_pixel(dev, px + 1, py,     false);
+                    _ssd1306_pixel(dev, px,     py + 1, false);
+                    _ssd1306_pixel(dev, px + 1, py + 1, false);
+                }
+            }
+        }
     }
 }
 
@@ -166,55 +167,148 @@ static void draw_massage_indicator(SSD1306_t *dev, int x, massage_t m) {
     }
 }
 
-// Draw airflow direction icon between the two seats.
-// cx: horizontal center. 64 centers it (no massage); 70 shifts it right
-// when the massage indicator occupies x=50..58 (leaves ~4px gap).
-// Footprint: 14px wide, y=0..22 (full inter-seat vertical space). 2px strokes.
-static void draw_airflow_icon(SSD1306_t *dev, int cx, airflow_dir_t dir) {
+// Airflow Icon A bitmaps (seated figure + directional arrows / windshield).
+static const char *const BMP_PERSON[] = {
+    "   #######       ",
+    "  #########      ",
+    "  #########      ",
+    "  #########      ",
+    "  #########      ",
+    "   #######       ",
+    "    ####### ##   ",
+    "    ##########   ",
+    "   ###########   ",
+    "   ###########   ",
+    "   ##########    ",
+    "   #########     ",
+    "   ########      ",
+    "   ########      ",
+    "  #########      ",
+    "  #########      ",
+    "  #########      ",
+    "  ########       ",
+    " #########       ",
+    " #########       ",
+    " ################",
+    " ################",
+    " ################",
+    " ################",
+    "            #####",
+    "            #####",
+    "            #####",
+    "           ##### ",
+    "           ##### ",
+    "           ##### ",
+};
+
+static const char *const BMP_ARROW_LEFT[] = {
+    "     ##    ",
+    "   ####    ",
+    " ##########",
+    "###########",
+    " ##########",
+    "   ####    ",
+    "     ##    ",
+};
+
+static const char *const BMP_ARROW_DOWN[] = {
+    "  ##   ",
+    "  ##   ",
+    "  ##   ",
+    "  ##   ",
+    "  ##   ",
+    "  ##   ",
+    "#######",
+    " ##### ",
+    " ##### ",
+    "  ###  ",
+    "  ###  ",
+    "   #   ",
+    "   #   ",
+};
+
+static const char *const BMP_SMALL_WS[] = {
+    "...##########...",
+    "################",
+    "#..............#",
+    "#..#..#..#.....#",
+    "#..#..#..#.....#",
+    "#...#..#..#....#",
+    "#...#..#..#....#",
+    "#..#..#..#.....#",
+    "#..#..#..#.....#",
+    "#...#..#..#....#",
+    "#...#..#..#....#",
+    "#..#..#..#.....#",
+    "#..............#",
+    "#..............#",
+};
+
+static const char *const BMP_BIG_WS[] = {
+    "....############....",
+    "####################",
+    "#..................#",
+    "#...#...#...#......#",
+    "#...#...#...#......#",
+    "#...#...#...#......#",
+    "#....#...#...#.....#",
+    "#....#...#...#.....#",
+    "#....#...#...#.....#",
+    "#.....#...#...#....#",
+    "#.....#...#...#....#",
+    "#.....#...#...#....#",
+    "#....#...#...#.....#",
+    "#....#...#...#.....#",
+    "#....#...#...#.....#",
+    "#.....#...#...#....#",
+    "#.....#...#...#....#",
+    "#.....#...#...#....#",
+    "#....#...#...#.....#",
+    "#....#...#...#.....#",
+    "#....#...#...#.....#",
+    "#.....#...#...#....#",
+    "#.....#...#...#....#",
+    "#....#...#...#.....#",
+    "#....#...#...#.....#",
+    "#..................#",
+    "#..................#",
+    "#..................#",
+};
+
+static const char *const BMP_DEFROST_FRONT[] = {
+    ".######.",
+    "########",
+    "#.#..#.#",
+    "#..#.#.#",
+    "#.#..#.#",
+};
+
+static const char *const BMP_DEFROST_REAR[] = {
+    ".########.",
+    "#.#..#.#.#",
+    "#..#.#..##",
+    "#.#..#.#.#",
+    ".########.",
+};
+
+// Draw airflow direction icon (Icon A). shift=0 centered, shift=8 when massage shown.
+static void draw_airflow_icon(SSD1306_t *dev, int shift, airflow_dir_t dir) {
     if(dir == AIRFLOW_OFF) return;
 
-    bool has_face = (dir == AIRFLOW_FACE || dir == AIRFLOW_FACE_FEET);
-    bool has_feet = (dir == AIRFLOW_FEET || dir == AIRFLOW_FACE_FEET || dir == AIRFLOW_FEET_WINDSHIELD);
-    bool has_wind = (dir == AIRFLOW_WINDSHIELD || dir == AIRFLOW_FEET_WINDSHIELD);
-
-    // Upward arrow (face vents): tip at y=0
-    if(has_face) {
-        int y_top = 0;
-        int y_bot = has_feet ? 9 : 11;
-        // doubled shaft
-        _ssd1306_line(dev, cx,   y_top,   cx,   y_bot, false);
-        _ssd1306_line(dev, cx-1, y_top,   cx-1, y_bot, false);
-        // doubled barbs from tip outward-down
-        _ssd1306_line(dev, cx-1, y_top,   cx-6, y_top+5, false);
-        _ssd1306_line(dev, cx-1, y_top+1, cx-5, y_top+5, false);
-        _ssd1306_line(dev, cx,   y_top,   cx+5, y_top+5, false);
-        _ssd1306_line(dev, cx,   y_top+1, cx+4, y_top+5, false);
+    if(dir == AIRFLOW_WINDSHIELD) {
+        draw_bitmap(dev, 54 + shift, 2, BMP_BIG_WS, sizeof(BMP_BIG_WS) / sizeof(BMP_BIG_WS[0]));
+        return;
     }
 
-    // Downward arrow (feet)
-    if(has_feet) {
-        int y_top = has_face ? 12 : 0;
-        int y_bot = has_face ? 22 : 11;
-        _ssd1306_line(dev, cx,   y_top, cx,   y_bot,   false);
-        _ssd1306_line(dev, cx-1, y_top, cx-1, y_bot,   false);
-        _ssd1306_line(dev, cx-1, y_bot,   cx-6, y_bot-5, false);
-        _ssd1306_line(dev, cx-1, y_bot-1, cx-5, y_bot-5, false);
-        _ssd1306_line(dev, cx,   y_bot,   cx+5, y_bot-5, false);
-        _ssd1306_line(dev, cx,   y_bot-1, cx+4, y_bot-5, false);
+    draw_bitmap(dev, 50 + shift, 1, BMP_PERSON, sizeof(BMP_PERSON) / sizeof(BMP_PERSON[0]));
+    if(dir == AIRFLOW_FACE || dir == AIRFLOW_FACE_FEET) {
+        draw_bitmap(dev, 67 + shift, 2, BMP_ARROW_LEFT, sizeof(BMP_ARROW_LEFT) / sizeof(BMP_ARROW_LEFT[0]));
     }
-
-    // Windshield (trapezoid)
-    if(has_wind) {
-        int top_y = has_feet ? 0 : 4;
-        int bot_y = top_y + 11;
-        _ssd1306_line(dev, cx-7, bot_y,   cx-3, top_y,   false);  // left slope
-        _ssd1306_line(dev, cx-6, bot_y,   cx-2, top_y,   false);
-        _ssd1306_line(dev, cx+7, bot_y,   cx+3, top_y,   false);  // right slope
-        _ssd1306_line(dev, cx+6, bot_y,   cx+2, top_y,   false);
-        _ssd1306_line(dev, cx-3, top_y,   cx+3, top_y,   false);  // top edge
-        _ssd1306_line(dev, cx-3, top_y+1, cx+3, top_y+1, false);
-        _ssd1306_line(dev, cx-7, bot_y,   cx+7, bot_y,   false);  // bottom edge
-        _ssd1306_line(dev, cx-7, bot_y-1, cx+7, bot_y-1, false);
+    if(dir == AIRFLOW_FEET || dir == AIRFLOW_FACE_FEET || dir == AIRFLOW_FEET_WINDSHIELD) {
+        draw_bitmap(dev, 70 + shift, 13, BMP_ARROW_DOWN, sizeof(BMP_ARROW_DOWN) / sizeof(BMP_ARROW_DOWN[0]));
+    }
+    if(dir == AIRFLOW_FEET_WINDSHIELD) {
+        draw_bitmap(dev, 66 + shift, 1, BMP_SMALL_WS, sizeof(BMP_SMALL_WS) / sizeof(BMP_SMALL_WS[0]));
     }
 }
 
@@ -246,16 +340,30 @@ static void draw_active_display(SSD1306_t *dev,
                                  ac_temp_t ac_left, ac_temp_t ac_right,
                                  butt_temp_t butt_left, butt_temp_t butt_right,
                                  fan_speed_t fan_speed, airflow_dir_t airflow_dir,
-                                 massage_t massage,
+                                 massage_t massage, uint8_t defrost_mask,
                                  bool show_just_updated,
-                                 uint8_t left_overlay, uint8_t right_overlay) {
+                                 uint8_t left_overlay, uint8_t right_overlay,
+                                 const char *preview_text) {
     // Clear buffer without sending to display
     uint8_t zeros[128 * 4] = {0};
     ssd1306_set_buffer(dev, zeros);
 
-    // Layout (128px wide):
-    // Left side:  [temp 32px][dots 8px][seat 24px] = 64px
-    // Right side: [seat 24px][dots 8px][temp 32px] = 64px
+    // Full-width temporary preview overlay (massage mode / vent prepare)
+    if(preview_text != NULL) {
+        int len = (int)strlen(preview_text);
+        int x = (128 - len * 16) / 2;
+        if(x < 0) x = 0;
+        draw_text_x2(dev, x, 8, preview_text);
+        ssd1306_show_buffer(dev);
+        return;
+    }
+
+    // K2 long-press overlay: [SYNC] shifted right to denote passenger temp
+    if(right_overlay > 0) {
+        draw_text_x2(dev, 32, 8, "[SYNC]");
+        ssd1306_show_buffer(dev);
+        return;
+    }
 
     // Left side AC temperature (2 digits, 32px wide total)
     char temp_str[4];
@@ -274,24 +382,17 @@ static void draw_active_display(SSD1306_t *dev,
     draw_char_16x28(dev, 0, temp_str[0]);
     draw_char_16x28(dev, 16, temp_str[1]);
     if(temp_halves) {
-        _ssd1306_disc(dev, 31, 8, 2, OLED_DRAW_ALL, false);
+        // 2x2 decimal point at bottom-right of units digit (avoids top heat dot)
+        _ssd1306_pixel(dev, 29, 26, false); _ssd1306_pixel(dev, 30, 26, false);
+        _ssd1306_pixel(dev, 29, 27, false); _ssd1306_pixel(dev, 30, 27, false);
     }
 
     // Left heat dots (x=32)
     draw_heat_dots(dev, 32, butt_left);
 
-    // Left seat icon (x=40), facing right — or overlay
+    // Left long-press seat memory slot overlay (x=40)
     if(left_overlay > 0) {
         draw_boxed_digit(dev, 40, left_overlay);
-    } else {
-        draw_seat(dev, 40, true);
-    }
-
-    // Right seat icon (x=64), facing left — or overlay
-    if(right_overlay > 0) {
-        draw_boxed_digit(dev, 64, right_overlay);
-    } else {
-        draw_seat(dev, 64, false);
     }
 
     // Right heat dots (x=88)
@@ -306,25 +407,34 @@ static void draw_active_display(SSD1306_t *dev,
     } else if(ac_right > AC_TEMP_HI) {
         strncpy(temp_str, "--", 3);
     } else {
-        snprintf(temp_str, sizeof(temp_str), "%2d", 16+ac_right/2);  // TODO halves?
+        snprintf(temp_str, sizeof(temp_str), "%2d", 16+ac_right/2);
         temp_halves = ac_right % 2;
     }
     draw_char_16x28(dev, 96, temp_str[0]);
     draw_char_16x28(dev, 112, temp_str[1]);
     if(temp_halves) {
-        _ssd1306_disc(dev, 127, 8, 2, OLED_DRAW_ALL, false);
+        _ssd1306_pixel(dev, 125, 26, false); _ssd1306_pixel(dev, 126, 26, false);
+        _ssd1306_pixel(dev, 125, 27, false); _ssd1306_pixel(dev, 126, 27, false);
+    }
+
+    // Corner defrost indicators (top-left = front electric, top-right = rear)
+    if(defrost_mask & 0x01) {
+        draw_bitmap(dev, 0, 0, BMP_DEFROST_FRONT, sizeof(BMP_DEFROST_FRONT) / sizeof(BMP_DEFROST_FRONT[0]));
+    }
+    if(defrost_mask & 0x02) {
+        draw_bitmap(dev, 118, 0, BMP_DEFROST_REAR, sizeof(BMP_DEFROST_REAR) / sizeof(BMP_DEFROST_REAR[0]));
     }
 
     // Massage indicator in the left strip (driver side), and shift airflow right
     // to free that space.
-    int airflow_cx = 64;
+    int airflow_shift = 0;
     if(!MASSAGE_IS_OFF(massage)) {
-        draw_massage_indicator(dev, 50, massage);
-        airflow_cx = 70;
+        draw_massage_indicator(dev, 44, massage);
+        airflow_shift = 8;
     }
 
-    // Airflow direction icon between the seats.
-    draw_airflow_icon(dev, airflow_cx, airflow_dir);
+    // Airflow direction icon in the center
+    draw_airflow_icon(dev, airflow_shift, airflow_dir);
 
     // Fan speed indicator at the very bottom
     draw_fan_speed(dev, fan_speed);
@@ -360,7 +470,9 @@ static void display_task(void *arg) {
     fan_speed_t fan_speed = 0;
     airflow_dir_t airflow_dir = AIRFLOW_OFF;
     massage_t massage = {0};
+    uint8_t defrost_mask = 0;
     bool show_ac_ack = false;
+    const char *preview_text = NULL;
 
     // Long press overlay state
     // TODO: when any knob is pressed, show a hint overlay of what this knob
@@ -385,8 +497,9 @@ static void display_task(void *arg) {
             ssd1306_hardware_scroll(&dev, SCROLL_STOP);
             draw_active_display(&dev, ac_left_temp, ac_right_temp,
                                 butt_left_temp, butt_right_temp,
-                                fan_speed, airflow_dir, massage, show_ac_ack,
-                                left_overlay, right_overlay);
+                                fan_speed, airflow_dir, massage, defrost_mask,
+                                show_ac_ack, left_overlay, right_overlay,
+                                preview_text);
             need_redraw = false;
         } else if(!active && need_redraw) {
             ESP_LOGI(TAG, "Disp passive");
@@ -494,6 +607,16 @@ static void display_task(void *arg) {
                 case DU_NIGHT_MODE:
                     ESP_LOGI(TAG, "Recvd NIGHT_MODE = %d", msg.night_mode);
                     ssd1306_contrast(&dev, msg.night_mode ? DISPLAY_CONTRAST_NIGHT : DISPLAY_CONTRAST_DAY);
+                    break;
+                case DU_PREVIEW:
+                    preview_text = msg.preview_text;
+                    active = true;
+                    need_redraw = true;
+                    break;
+                case DU_DEFROST:
+                    defrost_mask = msg.defrost_mask;
+                    active = true;
+                    need_redraw = true;
                     break;
                 default:
                     ESP_LOGE(TAG, "Undef msg %d", msg.kind);
