@@ -20,10 +20,10 @@ dependencies:
   idf:
     source:
       type: idf
-    version: 5.5.2
+    version: 6.1.1
 direct_dependencies:
 - esp-idf-lib/encoder
 - idf
 manifest_hash: 118871783f548bcaca10e8689038c72271b7174c99215dab9ae40b848b5fc052
 target: esp32c3
-version: 2.0.0
+version: 3.0.0
