@@ -368,24 +368,17 @@ static void twai_transmit_task(void *arg)
                 twai_node_transmit(twai_node, &msg_seatmem_recall, -1);
                 break;
             case DU_MASSAGE: {
-                // Stock 0x1EB protocol: 5x command + 5x idle (data[2]=0x80) at 50ms intervals.
-                // data[2] = intensity << 5 (0x00=off, 0x20..0x60=1..3, 0x80=no change)
-                // data[4..5] = mode << 7 big-endian (0=no change, 1..5=mode)
+                // 0x1EB layout:
+                //   data[2]    = intensity << 5 (0x00=off, 0x20..0x60=1..3, 0x80=no change)
+                //   data[4..5] = mode << 7 big-endian (0=no change, 1..5=mode)
+                // Stock head unit sends 5x command + 5x idle (data[2]=0x80) at 50ms intervals;
+                // try single-frame first (matches heater/AC/fan) to avoid blocking the TX queue.
                 uint16_t mode_bits = (uint16_t)action.massage.mode << 7;
                 memset(data_massage, 0, sizeof(data_massage));
                 data_massage[2] = (uint8_t)(action.massage.intensity << 5);
                 data_massage[4] = (uint8_t)(mode_bits >> 8);
                 data_massage[5] = (uint8_t)(mode_bits & 0xFF);
-                for(int i = 0; i < 5; i++) {
-                    twai_node_transmit(twai_node, &msg_massage_set, -1);
-                    vTaskDelay(pdMS_TO_TICKS(50));
-                }
-                memset(data_massage, 0, sizeof(data_massage));
-                data_massage[2] = 0x80;
-                for(int i = 0; i < 5; i++) {
-                    twai_node_transmit(twai_node, &msg_massage_set, -1);
-                    vTaskDelay(pdMS_TO_TICKS(50));
-                }
+                twai_node_transmit(twai_node, &msg_massage_set, -1);
                 break;
             }
             case DU_DISABLE_TWOZONE:
